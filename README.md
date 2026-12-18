@@ -5,10 +5,12 @@ Neofetch, используя компоненты библиотеки `wort`.
 
 ## Возможности
 
-- Чип (Apple Silicon или Intel), версия macOS, память, аптайм и оболочка.
-- Две колонки: ASCII-логотип Apple и поля с жирными подписями.
-- Этапы `==>` и предупреждения `Warning:` через `wort`.
-- Спиннер сбора данных и прогресс-бар построения панели (только в TTY).
+- Поля: `OS`, `Host`, `Kernel`, `Uptime`, `Shell`, `Chip`, `GPU`, `Display`, `Memory`.
+- Две колонки в духе Neofetch: цветной ASCII-логотип Apple, цветная шапка
+  `user@host`, цветные подписи и слитный ряд блоков палитры под метриками.
+- Спиннер и прогресс-бар убраны из обычного вывода: сразу после этапа
+  `==> Collecting system information` печатается панель.
+- Подсказка внизу: `Tip: wort_fetch --help — list options, wort_fetch --demo — see wort library capabilities`.
 - Автоматическая деградация в plain-text: не-TTY, `NO_COLOR`, `--no-color`.
 - Отключение emoji: `--no-emoji` и `WORT_NO_EMOJI` с текстовыми метками.
 - Флаги `--no-color`, `--no-emoji`, `--demo`, `--help`, `--version` через `clap`.
@@ -85,42 +87,49 @@ Done
 крутится 3 секунды и завершается строкой `✔︎ Spinner finished`.
 В pipe задержек нет, строки печатаются сразу. Меню интерактивное: `↑`/`↓`
 меняют пункт (выбранный инвертирован), `Enter` выбирает, `Esc`/`q` выходят.
-Пункт `Run demo again` повторяет демо. В pipe меню печатается статично со
-стрелкой `>`, и демо завершается без ожидания.
+Пункт `Run demo again` повторяет демо, перед повтором печатается `---`.
+В pipe меню печатается статично со стрелкой `>`, и демо завершается без ожидания.
 
 Пример реального вывода без цвета (имя пользователя и хоста заменены):
 
 ```text
 ==> Collecting system information
                     'c.           user@Mac
-                 ,xNMM.           -----------------------
-               .OMMMMo            Chip: Apple M5
-               lMM"               OS: macOS 26.7.3 Tahoe
-     .;loddo:.  .olloddol;.       Memory: 17.4 GiB / 24.0 GiB
-   cKMMMMMMMMMMNWMMMMMMMMMM0:     Uptime: 8h 49m
+                 ,xNMM.           ------------------------
+               .OMMMMo            OS: macOS 26.7.3 Tahoe
+               lMM"               Host: Mac17,3
+     .;loddo:.  .olloddol;.       Kernel: 25.6.0
+   cKMMMMMMMMMMNWMMMMMMMMMM0:     Uptime: 10h 58m
  .KMMMMMMMMMMMMMMMMMMMMMMMWd.     Shell: /bin/zsh
- XMMMMMMMMMMMMMMMMMMMMMMMX.
-;MMMMMMMMMMMMMMMMMMMMMMMM:
-:MMMMMMMMMMMMMMMMMMMMMMMM:
-.MMMMMMMMMMMMMMMMMMMMMMMMX.
+ XMMMMMMMMMMMMMMMMMMMMMMMX.       Chip: Apple M5
+;MMMMMMMMMMMMMMMMMMMMMMMM:        GPU: Apple M5 (10 cores)
+:MMMMMMMMMMMMMMMMMMMMMMMM:        Display: 2560 x 1440 @ 60.00Hz
+.MMMMMMMMMMMMMMMMMMMMMMMMX.       Memory: 17.3 GiB / 24.0 GiB (Unified)
  kMMMMMMMMMMMMMMMMMMMMMMMMWd.
  'XMMMMMMMMMMMMMMMMMMMMMMMMMMk
   'XMMMMMMMMMMMMMMMMMMMMMMMMMMK.
     kMMMMMMMMMMMMMMMMMMMMMMd
      ;KMMMMMMMWXXWMMMMMMMk.
        "cooc*"    "*coo'
+
+Tip: wort_fetch --help — list options, wort_fetch --demo — see wort library capabilities
 ```
 
-В TTY с цветом `==>` синий, заголовок и подписи полей жирные.
+В TTY с цветом шапка `user` magenta и `host` cyan, логотип green, подписи полей
+cyan, значения — цвет терминала; под метриками печатается слитный ряд цветных
+блоков палитры. Пометка `(Unified)` добавляется к памяти только на Apple Silicon.
+Подписи и подсказка остаются читаемыми без цвета.
 
 ## Архитектура
 
 - `src/main.rs` — разбор аргументов `clap`, проверка платформы, демо-режим
-  `--demo` с меню выхода, сбор метрик через `sysinfo`, форматирование байт
-  и аптайма, отрисовка панели и использование `wort::Output`.
-- `tests/cli.rs` — интеграционные тесты запуска бинарника: plain-вывод при
-  перенаправлении, `--no-color`, `NO_COLOR`, `--no-emoji`, `WORT_NO_EMOJI`,
-  демо и статичное меню в pipe, предупреждение без `SHELL`.
+  `--demo` с меню выхода, сбор метрик через `sysinfo`, `sysctl -n hw.model`
+  и выборочный парсер `system_profiler SPDisplaysDataType`, форматирование байт
+  и аптайма, отрисовка цветной панели и подсказки через `wort::Output`.
+- `tests/cli.rs` — интеграционные тесты запуска бинарника: plain-вывод и поля
+  при перенаправлении, подсказка `--help`/`--demo`, `--no-color`, `NO_COLOR`,
+  `--no-emoji`, `WORT_NO_EMOJI`, демо и статичное меню в pipe, предупреждение
+  без `SHELL`.
 
 Поток выполнения:
 
@@ -130,9 +139,10 @@ Done
 3. Проверка ОС: вне macOS — `out.error(...)` и выход с кодом 1.
 4. При `--demo` выполняется цикл: витрина возможностей `wort`, затем меню
    `Exit` / `Run demo again`; выбор `Run demo again` повторяет демо.
-5. `out.heading(...)` и спиннер вокруг `collect_metrics()`.
-6. При отсутствии `SHELL` печатается `out.warning(...)`.
-7. Прогресс-бар на 5 шагов и вывод панели с жирными подписями `out.bold(...)`.
+5. Обычный режим: `out.heading("Collecting system information")`, сбор метрик
+   без спиннера и прогресс-бара, предупреждение при отсутствии `SHELL`.
+6. `render_panel` собирает поля `OS…Memory` и печатает панель; `render_hint`
+   добавляет подсказку про `--help` и `--demo`.
 
 ## Проверка
 
@@ -151,7 +161,7 @@ cargo tree --depth 1                          # wort из GitHub с точным
 
 ## Версии и релизы
 
-Текущая версия — `0.1.0` (`VERSION`, `CHANGELOG.md`, тег `v0.1.0`).
+Текущая версия — `0.2.0` (`VERSION`, `CHANGELOG.md`, тег `v0.2.0`).
 Проект следует Semantic Versioning.
 
 ## Лицензия

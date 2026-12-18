@@ -10,6 +10,10 @@ use wort::{Color, Output, Status};
 struct Metrics {
     chip: String,
     os: String,
+    host: String,
+    kernel: String,
+    gpu: String,
+    display: String,
     memory_used: u64,
     memory_total: u64,
     uptime_secs: u64,
@@ -76,6 +80,23 @@ const LOGO: &str = r#"                    'c.
      ;KMMMMMMMWXXWMMMMMMMk.
        "cooc*"    "*coo'"#;
 
+fn command_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
 fn collect_metrics() -> Result<Metrics, String> {
     let system = System::new_all().map_err(|err| format!("failed to read system info: {err}"))?;
     let chip = system
@@ -89,6 +110,22 @@ fn collect_metrics() -> Result<Metrics, String> {
         .filter(|version| !version.trim().is_empty())
         .or_else(|| System::os_version().ok())
         .unwrap_or_else(|| "Unknown".to_owned());
+    let host = command_stdout("sysctl", &["-n", "hw.model"]).unwrap_or_else(|| {
+        System::host_name()
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "Unknown".to_owned())
+    });
+    let kernel = System::kernel_version()
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "Unknown".to_owned());
+    let displays = command_stdout("system_profiler", &["SPDisplaysDataType"])
+        .map(|text| parse_displays(&text))
+        .unwrap_or(DisplayInfo {
+            gpu: "Unknown".to_owned(),
+            display: "Unknown".to_owned(),
+        });
     let uptime_secs = System::uptime().map_err(|err| format!("failed to read uptime: {err}"))?;
     let shell = std::env::var("SHELL")
         .ok()
@@ -96,6 +133,10 @@ fn collect_metrics() -> Result<Metrics, String> {
     Ok(Metrics {
         chip,
         os,
+        host,
+        kernel,
+        gpu: displays.gpu,
+        display: displays.display,
         memory_used: system.used_memory(),
         memory_total: system.total_memory(),
         uptime_secs,
@@ -103,27 +144,68 @@ fn collect_metrics() -> Result<Metrics, String> {
     })
 }
 
-fn render_panel(out: &Output, header: &str, metrics: &Metrics) -> String {
+fn color_enabled(out: &Output) -> bool {
+    out.paint("x", Color::Red) != "x"
+}
+
+fn field(out: &Output, label: &str, value: &str) -> String {
+    format!("{}: {value}", out.paint(label, Color::Cyan))
+}
+
+fn render_panel(out: &Output, user: &str, host: &str, metrics: &Metrics) -> String {
     let logo_lines: Vec<&str> = LOGO.lines().collect();
     let shell = metrics.shell.as_deref().unwrap_or("unknown");
-    let info = [
-        out.bold(header),
-        "-----------------------".to_owned(),
-        format!("{}: {}", out.bold("Chip"), metrics.chip),
-        format!("{}: {}", out.bold("OS"), metrics.os),
-        format!(
-            "{}: {} / {}",
-            out.bold("Memory"),
-            format_bytes(metrics.memory_used),
-            format_bytes(metrics.memory_total)
+    let header = format!(
+        "{}{}{}",
+        out.paint(user, Color::Magenta),
+        "@",
+        out.paint(host, Color::Cyan)
+    );
+    let separator = "-".repeat(user.chars().count() + 1 + host.chars().count());
+    let mut info = vec![
+        header,
+        separator,
+        field(out, "OS", &metrics.os),
+        field(out, "Host", &metrics.host),
+        field(out, "Kernel", &metrics.kernel),
+        field(out, "Uptime", &format_uptime(metrics.uptime_secs)),
+        field(out, "Shell", shell),
+        field(out, "Chip", &metrics.chip),
+        field(out, "GPU", &metrics.gpu),
+        field(out, "Display", &metrics.display),
+        field(
+            out,
+            "Memory",
+            &format!(
+                "{} / {}{}",
+                format_bytes(metrics.memory_used),
+                format_bytes(metrics.memory_total),
+                if metrics.chip.starts_with("Apple") {
+                    " (Unified)"
+                } else {
+                    ""
+                }
+            ),
         ),
-        format!(
-            "{}: {}",
-            out.bold("Uptime"),
-            format_uptime(metrics.uptime_secs)
-        ),
-        format!("{}: {shell}", out.bold("Shell")),
     ];
+    if color_enabled(out) {
+        let blocks = [
+            Color::Red,
+            Color::Green,
+            Color::Yellow,
+            Color::Blue,
+            Color::Magenta,
+            Color::Cyan,
+            Color::Default,
+        ]
+        .into_iter()
+        .map(|color| out.paint("██", color))
+        .collect::<Vec<_>>()
+        .join("");
+        info.push(String::new());
+        info.push(blocks);
+    }
+
     let logo_width = logo_lines
         .iter()
         .map(|line| line.chars().count())
@@ -133,14 +215,24 @@ fn render_panel(out: &Output, header: &str, metrics: &Metrics) -> String {
     let mut panel = String::new();
     for index in 0..height {
         let logo = logo_lines.get(index).copied().unwrap_or("");
+        let padding = " ".repeat(logo_width.saturating_sub(logo.chars().count()));
+        let colored_logo = out.paint(logo, Color::Green);
         match info.get(index) {
             Some(line) => {
-                panel.push_str(&format!("{logo:<logo_width$}  {line}\n"));
+                panel.push_str(&format!("{colored_logo}{padding}  {line}\n"));
             }
-            None => panel.push_str(&format!("{logo}\n")),
+            None => panel.push_str(&format!("{colored_logo}\n")),
         }
     }
     panel
+}
+
+fn render_hint(out: &Output) -> String {
+    format!(
+        "Tip: wort_fetch {} — list options, wort_fetch {} — see wort library capabilities",
+        out.paint("--help", Color::Cyan),
+        out.paint("--demo", Color::Cyan)
+    )
 }
 
 fn platform_supported(os: &str) -> bool {
@@ -151,14 +243,61 @@ fn unsupported_platform_message() -> &'static str {
     "wort_fetch was tested only on macOS"
 }
 
-fn user_at_host() -> String {
+fn user_and_host() -> (String, String) {
     let user = std::env::var("USER").unwrap_or_else(|_| "user".to_owned());
     let host = System::host_name().unwrap_or_else(|_| "host".to_owned());
-    format!("{user}@{host}")
+    (user, host)
 }
 
 const DEMO_MENU: [&str; 2] = ["Exit", "Run demo again"];
 const DEMO_DOWNLOAD_STEPS: u64 = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DisplayInfo {
+    gpu: String,
+    display: String,
+}
+
+fn parse_displays(output: &str) -> DisplayInfo {
+    let mut chipset = None;
+    let mut cores = None;
+    let mut ui_looks_like = None;
+    let mut resolution = None;
+
+    for line in output.lines() {
+        let line = line.trim();
+        let store = |slot: &mut Option<String>, value: &str| {
+            if slot.is_none() {
+                let value = value.trim();
+                if !value.is_empty() {
+                    *slot = Some(value.to_owned());
+                }
+            }
+        };
+        if let Some(value) = line.strip_prefix("Chipset Model:") {
+            store(&mut chipset, value);
+        } else if let Some(value) = line.strip_prefix("Total Number of Cores:") {
+            store(&mut cores, value);
+        } else if let Some(value) = line.strip_prefix("UI Looks like:") {
+            store(&mut ui_looks_like, value);
+        } else if let Some(value) = line.strip_prefix("Resolution:") {
+            store(&mut resolution, value);
+        }
+    }
+
+    let gpu = match (chipset, cores) {
+        (Some(model), Some(cores)) => format!("{model} ({cores} cores)"),
+        (Some(model), None) => model,
+        (None, _) => "Unknown".to_owned(),
+    };
+    let display = ui_looks_like
+        .or_else(|| {
+            resolution.map(|value| value.split(" (").next().unwrap_or(&value).trim().to_owned())
+        })
+        .unwrap_or_else(|| "Unknown".to_owned());
+
+    DisplayInfo { gpu, display }
+}
 
 fn spinner_demo_delay(is_terminal: bool) -> Duration {
     if is_terminal {
@@ -269,12 +408,20 @@ fn run_demo(out: &Output) {
     out.heading("Menu display");
 }
 
+fn demo_rerun_separator(choice: Option<usize>) -> Option<&'static str> {
+    if choice == Some(1) { Some("---") } else { None }
+}
+
 fn demo_loop(out: &Output) -> io::Result<()> {
     loop {
         run_demo(out);
-        match out.select(&DEMO_MENU, 0)? {
-            Some(1) => continue,
-            _ => return Ok(()),
+        let choice = out.select(&DEMO_MENU, 0)?;
+        match demo_rerun_separator(choice) {
+            Some(separator) => {
+                println!("{separator}");
+                continue;
+            }
+            None => return Ok(()),
         }
     }
 }
@@ -299,11 +446,7 @@ fn main() {
     }
 
     out.heading("Collecting system information");
-    let spinner = out.spinner("Probing system");
-    let result = collect_metrics();
-    spinner.finish();
-
-    let metrics = match result {
+    let metrics = match collect_metrics() {
         Ok(metrics) => metrics,
         Err(message) => {
             out.error(&message);
@@ -315,14 +458,10 @@ fn main() {
         out.warning("SHELL is not set; shell information is unavailable");
     }
 
-    let progress = out.progress(5);
-    progress.set_message("Building panel");
-    for _ in 0..5 {
-        progress.inc(1);
-    }
-    progress.finish();
-
-    print!("{}", render_panel(&out, &user_at_host(), &metrics));
+    let (user, host) = user_and_host();
+    print!("{}", render_panel(&out, &user, &host, &metrics));
+    println!();
+    println!("{}", render_hint(&out));
 }
 
 #[cfg(test)]
@@ -349,7 +488,7 @@ mod tests {
 
         let version = Cli::try_parse_from(["wort_fetch", "--version"]).unwrap_err();
         assert_eq!(version.kind(), clap::error::ErrorKind::DisplayVersion);
-        assert_eq!(version.to_string().trim(), "wort_fetch 0.1.0");
+        assert_eq!(version.to_string().trim(), "wort_fetch 0.2.0");
     }
 
     #[test]
@@ -358,6 +497,13 @@ mod tests {
         assert!(!cli.demo);
         let cli = Cli::try_parse_from(["wort_fetch", "--demo"]).unwrap();
         assert!(cli.demo);
+    }
+
+    #[test]
+    fn rerun_demo_choice_adds_separator() {
+        assert_eq!(demo_rerun_separator(Some(1)), Some("---"));
+        assert_eq!(demo_rerun_separator(Some(0)), None);
+        assert_eq!(demo_rerun_separator(None), None);
     }
 
     #[test]
@@ -401,6 +547,44 @@ mod tests {
     }
 
     #[test]
+    fn parses_gpu_and_display_from_system_profiler() {
+        let sample = r#"Graphics/Displays:
+
+    Apple M5:
+
+      Chipset Model: Apple M5
+      Type: GPU
+      Bus: Built-In
+      Total Number of Cores: 10
+      Vendor: Apple (0x106b)
+      Metal Support: Metal 4
+      Displays:
+        DELL U2722DE:
+          Resolution: 2560 x 1440 (QHD/WQHD - Wide Quad High Definition)
+          UI Looks like: 2560 x 1440 @ 60.00Hz
+          Main Display: Yes
+          Mirror: Off
+          Online: Yes
+          Rotation: Supported
+"#;
+        let info = parse_displays(sample);
+        assert_eq!(info.gpu, "Apple M5 (10 cores)");
+        assert_eq!(info.display, "2560 x 1440 @ 60.00Hz");
+    }
+
+    #[test]
+    fn display_parser_falls_back_to_resolution_and_unknown() {
+        let fallback = "Chipset Model: Intel Iris\n Displays:\n Resolution: 1920 x 1080 (FHD)\n";
+        let info = parse_displays(fallback);
+        assert_eq!(info.gpu, "Intel Iris");
+        assert_eq!(info.display, "1920 x 1080");
+
+        let empty = parse_displays("");
+        assert_eq!(empty.gpu, "Unknown");
+        assert_eq!(empty.display, "Unknown");
+    }
+
+    #[test]
     fn formats_uptime_in_days_hours_minutes() {
         assert_eq!(format_uptime(0), "0m");
         assert_eq!(format_uptime(59), "0m");
@@ -425,22 +609,79 @@ mod tests {
         const GIB: u64 = 1024 * 1024 * 1024;
         let out = Output::plain();
         let metrics = Metrics {
-            chip: "Apple M2".to_owned(),
-            os: "macOS 15.1".to_owned(),
+            chip: "Apple M5".to_owned(),
+            os: "macOS 26.7.3 Tahoe".to_owned(),
+            host: "Mac17,3".to_owned(),
+            kernel: "25.6.0".to_owned(),
+            gpu: "Apple M5 (10 cores)".to_owned(),
+            display: "2560 x 1440 @ 60.00Hz".to_owned(),
             memory_used: 8 * GIB,
             memory_total: 16 * GIB,
             uptime_secs: 3_660,
             shell: Some("/bin/zsh".to_owned()),
         };
-        let panel = render_panel(&out, "user@host", &metrics);
+        let panel = render_panel(&out, "user", "host", &metrics);
         assert!(panel.lines().count() >= 10);
         assert!(panel.contains("user@host"));
-        assert!(panel.contains("Chip: Apple M2"));
-        assert!(panel.contains("OS: macOS 15.1"));
-        assert!(panel.contains("Memory: 8.0 GiB / 16.0 GiB"));
+        assert!(panel.contains("---------"));
+        assert!(panel.contains("OS: macOS 26.7.3 Tahoe"));
+        assert!(panel.contains("Host: Mac17,3"));
+        assert!(panel.contains("Kernel: 25.6.0"));
         assert!(panel.contains("Uptime: 1h 1m"));
         assert!(panel.contains("Shell: /bin/zsh"));
+        assert!(panel.contains("Chip: Apple M5"));
+        assert!(panel.contains("GPU: Apple M5 (10 cores)"));
+        assert!(panel.contains("Display: 2560 x 1440 @ 60.00Hz"));
+        assert!(panel.contains("Memory: 8.0 GiB / 16.0 GiB (Unified)"));
+        assert!(!panel.contains("██"));
         assert!(!panel.contains('\x1b'));
+        let order = [
+            "OS:", "Host:", "Kernel:", "Uptime:", "Shell:", "Chip:", "GPU:", "Display:", "Memory:",
+        ];
+        let mut last = 0;
+        for field in order {
+            let position = panel
+                .find(field)
+                .unwrap_or_else(|| panic!("missing {field}: {panel}"));
+            assert!(position >= last, "out of order: {field}");
+            last = position;
+        }
+    }
+
+    #[test]
+    fn hint_mentions_help_and_demo_without_ansi() {
+        let text = render_hint(&Output::plain());
+        assert!(text.contains("--help"), "hint: {text}");
+        assert!(text.contains("--demo"), "hint: {text}");
+        assert!(
+            text.contains("see wort library capabilities"),
+            "hint: {text}"
+        );
+        assert!(!text.contains('\x1b'));
+    }
+
+    #[test]
+    fn memory_is_marked_unified_only_for_apple_silicon() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        let out = Output::plain();
+        let mut metrics = Metrics {
+            chip: "Apple M5".to_owned(),
+            os: "macOS 26.7.3 Tahoe".to_owned(),
+            host: "Mac17,3".to_owned(),
+            kernel: "25.6.0".to_owned(),
+            gpu: "Apple M5 (10 cores)".to_owned(),
+            display: "2560 x 1440 @ 60.00Hz".to_owned(),
+            memory_used: 8 * GIB,
+            memory_total: 16 * GIB,
+            uptime_secs: 3_660,
+            shell: Some("/bin/zsh".to_owned()),
+        };
+        let apple = render_panel(&out, "user", "host", &metrics);
+        assert!(apple.contains("Memory: 8.0 GiB / 16.0 GiB (Unified)"));
+        metrics.chip = "Intel(R) Core(TM) i7".to_owned();
+        let intel = render_panel(&out, "user", "host", &metrics);
+        assert!(intel.contains("Memory: 8.0 GiB / 16.0 GiB"));
+        assert!(!intel.contains("(Unified)"));
     }
 
     #[cfg(target_os = "macos")]

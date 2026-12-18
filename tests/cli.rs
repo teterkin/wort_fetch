@@ -24,11 +24,40 @@ fn piped_output_is_plain_and_contains_all_metrics() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stdout.contains('\x1b'), "stdout: {stdout}");
     assert!(!stderr.contains('\x1b'), "stderr: {stderr}");
-    assert!(stdout.contains("Chip:"));
     assert!(stdout.contains("OS:"));
-    assert!(stdout.contains("Memory:"));
+    assert!(stdout.contains("Host:"));
+    assert!(stdout.contains("Kernel:"));
     assert!(stdout.contains("Uptime:"));
     assert!(stdout.contains("Shell:"));
+    assert!(stdout.contains("Chip:"));
+    assert!(stdout.contains("GPU:"));
+    assert!(stdout.contains("Display:"));
+    assert!(stdout.contains("Memory:"));
+    assert!(stdout.contains("Tip:"));
+    assert!(stdout.contains("--help"));
+    assert!(stdout.contains("--demo"));
+    assert!(!stdout.contains("Probing system"));
+    assert!(!stdout.contains("Building panel"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn normal_output_has_tip_and_no_building_steps() {
+    let output = run(&[], &[]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("Tip:"), "stdout: {stdout}");
+    assert!(stdout.contains("--help"), "stdout: {stdout}");
+    assert!(stdout.contains("--demo"), "stdout: {stdout}");
+    assert!(!stdout.contains("Probing system"), "stdout: {stdout}");
+    assert!(!stderr.contains("Probing system"), "stderr: {stderr}");
+    assert!(!stdout.contains("Building panel"), "stdout: {stdout}");
+    assert!(!stderr.contains("Building panel"), "stderr: {stderr}");
+    assert!(
+        stdout.contains("==> Collecting system information"),
+        "stdout: {stdout}"
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -115,6 +144,7 @@ fn demo_shows_word_capabilities_without_ansi() {
     assert!(stdout.contains("🍺"), "stdout: {stdout}");
     assert!(stdout.contains("✔︎ Spinner finished"), "stdout: {stdout}");
     assert!(stdout.contains("> Exit"), "stdout: {stdout}");
+    assert!(!stdout.contains("Tip:"), "stdout: {stdout}");
     assert!(stdout.contains("Run demo again"), "stdout: {stdout}");
     assert!(
         stderr.contains("Warning: This is a warning"),

@@ -3,6 +3,21 @@
 Все значимые изменения проекта документируются здесь.
 Формат основан на Keep a Changelog, версии — на Semantic Versioning.
 
+## [0.2.0] - 2026-12-18
+
+### Added
+
+- Поля `Host`, `Kernel`, `GPU` и `Display`; GPU и разрешение берутся выборочно
+  из `system_profiler SPDisplaysDataType`.
+- Подсказка внизу обычного вывода про `--help` и `--demo`.
+- Цветное оформление панели в стиле Neofetch: цветные шапка `user@host`,
+  логотип, подписи и ряд цветных блоков палитры.
+
+### Changed
+
+- В обычном режиме убраны спиннер `Probing system` и прогресс-бар `Building panel`;
+  заголовок `==> Collecting system information` сохранён.
+
 ## [0.1.0] - 2026-12-18
 
 ### Added
