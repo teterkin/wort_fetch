@@ -1,0 +1,13 @@
+[package]
+name = "wort_fetch"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+description = "Демонстрационное CLI на macOS: системные метрики через библиотеку wort"
+readme = "README.md"
+
+[dependencies]
+clap = { version = "=4.6.10", features = ["derive"] }
+sysinfo = "=0.40.5"
+wort = { git = "https://github.com/teterkin/wort.git", rev = "099d9eefca6d854e3c80d51be1a9449079e9b2df" }
